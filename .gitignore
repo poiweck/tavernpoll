@@ -1,0 +1,19 @@
+# Secrets — never commit (deployer key, mnemonic, passphrase)
+.secrets/
+
+# Gno / Go toolchain clones and build artifacts (huge, not part of the project)
+tools/gno/
+tools/go/
+tools/bin/
+tools/gopath/
+tools/gocache/
+tools/gotmp/
+
+# Local development scratch (LLM raw outputs, pre-port backup, usage stats)
+tools/backup_v1/
+tools/*_raw.md
+tools/usage.log
+
+# Snapshot sync metadata
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
