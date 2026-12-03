@@ -1,0 +1,31 @@
+You are an expert in Gno, the interpreted Go dialect used for smart contracts (realms) on Gno.land. Write ONE complete Gno realm file named `tavernpoll.gno`, package `tavernpoll`.
+
+PROJECT: "TavernPoll" — a simple on-chain polling booth. Anyone can create a poll, anyone can vote once per poll (and change their vote), the poll creator can close a poll, and results render as markdown in gnoweb via Render().
+
+HARD GNO CONSTRAINTS (violating these breaks compilation):
+- Only import from this safe set: `std`, `strings`, `strconv`, `errors`. No other imports.
+- No goroutines, no channels, no floating point, no reflection, no generics.
+- Caller identity: `std.GetOrigCaller()` returns `std.Address`.
+- Exported realm functions must have at most primitive params (string, int, uint64, bool).
+- State lives in package-level variables.
+- Use `panic("message")` for invalid input in exported functions.
+
+REQUIRED API (exact signatures):
+- `func CreatePoll(title string, optionsCSV string) string` — optionsCSV is comma-separated options; trim spaces; require a non-empty title and 2 to 6 non-empty options; assign sequential IDs starting at 0; record creator; return a human message containing the new poll ID.
+- `func Vote(pollID uint64, optionIndex int)` — reject if poll does not exist, is closed, or index out of range. One vote per address: if the caller already voted for a different option, move their vote (decrement old tally, increment new). Voting again for the same option is a no-op.
+- `func ClosePoll(pollID uint64)` — only the poll's creator may close; reject double-close.
+- `func PollCount() int`
+- `func TitleOf(pollID uint64) string`
+- `func OptionsOf(pollID uint64) string` — comma-joined options.
+- `func TallyOf(pollID uint64, optionIndex int) int`
+- `func IsClosed(pollID uint64) bool`
+- `func VoteOf(pollID uint64, voter std.Address) int` — the option index the address voted for, or -1.
+- `func Render(path string) string` — markdown:
+  - path "" → "# TavernPoll" heading, a one-line intro, and a list of all polls: `- [Title](poll/<id>) — N votes, Open/Closed`. If no polls, say so.
+  - path "poll/<id>" → heading with title, status line, creator, and per-option lines: `Option — X votes (Y%)` plus a bar made of the character █ repeated proportionally (max 20 blocks, integer math, guard divide-by-zero). For an unknown id or malformed path, return a short "not found" markdown message (do not panic in Render).
+
+Internal storage: a struct Poll with fields ID uint64, Title string, Options []string, Tallies []int, Creator std.Address, Closed bool, Votes map[std.Address]int; keep `var polls []*Poll`.
+
+Also add an `init()` that seeds nothing (leave it out entirely if not needed).
+
+Output ONLY the complete Go/Gno source code in a single ```go fenced block. No explanations before or after.

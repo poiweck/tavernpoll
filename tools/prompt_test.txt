@@ -1,0 +1,49 @@
+You are an expert in Gno, the interpreted Go dialect used for smart contracts (realms) on Gno.land. Write ONE Gno test file named `tavernpoll_test.gno`, package `tavernpoll`, for the realm below.
+
+TEST REQUIREMENTS:
+- Use the standard Go `testing` package (`import "testing"`) plus `std` if needed.
+- In Gno realm tests, the caller can be set with `std.TestSetOrigCaller(addr)` where addr is a `std.Address` value such as `std.Address("g1testcreator000000000000000000000000000")` — use distinct bech32-like string literals for creator / voter1 / voter2 (any string works as std.Address in tests).
+- Reset the package-level `polls` variable at the start of each test (assign `polls = nil`) so tests are independent.
+- Write these test functions:
+  1. `TestCreatePoll` — set caller to creator; CreatePoll("Best drink?", "Ale,Mead,Wine") returns a message containing "0"; PollCount()==1; TitleOf(0)=="Best drink?"; OptionsOf(0)=="Ale,Mead,Wine"; IsClosed(0)==false.
+  2. `TestCreatePollValidation` — creating with empty title panics; with only 1 option panics; with 7 options panics. Use a helper `mustPanic(t, func())` with defer/recover.
+  3. `TestVoteAndChange` — create poll; voter1 votes option 0 → TallyOf(0,0)==1, VoteOf(0,voter1)==0; voter1 votes option 1 → TallyOf(0,0)==0, TallyOf(0,1)==1; voter1 votes option 1 again → tallies unchanged; voter2 votes option 1 → TallyOf(0,1)==2.
+  4. `TestVoteInvalid` — voting on a nonexistent poll panics; voting with out-of-range option panics.
+  5. `TestClosePoll` — non-creator closing panics; creator closes → IsClosed(0)==true; voting on closed poll panics; closing again panics.
+  6. `TestRender` — Render("") contains "# TavernPoll" and the poll title; Render("poll/0") contains the title and "votes"; Render("poll/99") and Render("bogus") return the not-found message containing "Not Found".
+- Only import from this safe set: `testing`, `std`, `strings`. No goroutines, no floats, no generics.
+- Output ONLY the complete source code in a single ```go fenced block. No explanations.
+
+THE REALM UNDER TEST (tavernpoll.gno):
+
+package tavernpoll
+
+import (
+	"std"
+	"strconv"
+	"strings"
+)
+
+type Poll struct {
+	ID      uint64
+	Title   string
+	Options []string
+	Tallies []int
+	Creator std.Address
+	Closed  bool
+	Votes   map[std.Address]int
+}
+
+var polls []*Poll
+
+func findPoll(id uint64) *Poll { ... }
+func CreatePoll(title string, optionsCSV string) string { ... } // panics on empty title or <2/>6 options; creator = std.GetOrigCaller(); sequential IDs from 0; returns "Poll created with ID <id>"
+func Vote(pollID uint64, optionIndex int) { ... } // panics if poll missing/closed/index out of range; one vote per caller; re-voting a different option moves the vote; same option is a no-op
+func ClosePoll(pollID uint64) { ... } // panics if poll missing, caller is not creator, or already closed
+func PollCount() int { return len(polls) }
+func TitleOf(pollID uint64) string { ... } // "" if missing
+func OptionsOf(pollID uint64) string { ... } // comma-joined, "" if missing
+func TallyOf(pollID uint64, optionIndex int) int { ... } // 0 if missing/out of range
+func IsClosed(pollID uint64) bool { ... }
+func VoteOf(pollID uint64, voter std.Address) int { ... } // -1 if no vote
+func Render(path string) string { ... } // "" → index "# TavernPoll" + list; "poll/<id>" → poll page; else "# Not Found\n\nNo such poll.\n"

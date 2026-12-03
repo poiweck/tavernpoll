@@ -1,0 +1,224 @@
+You are an expert in Gno (Gno.land smart contract language, "realms v2" API).
+
+Problem: in realms v2, a panic raised inside a call made via `cross(cur)` CANNOT be
+recovered with recover() by the test — it aborts the whole test run. The official
+gnolang/gno examples handle this with the helper:
+
+  import "gno.land/p/nt/urequire/v0"
+  urequire.AbortsContains(t, cur, "<expected panic substring>", func() {
+      SomeCall(cross(cur), ...)
+  })
+
+Task: rewrite the test file below, replacing EVERY use of the local `mustPanic`
+helper (all of them wrap crossing calls) with `urequire.AbortsContains(t, cur, ...)`,
+using the exact panic-message substrings from the contract:
+- CreatePoll empty title -> "title must not be empty"
+- CreatePoll wrong option count -> "poll requires 2 to 6 non-empty options"
+- Vote on missing poll -> "poll not found"
+- Vote with bad option index -> "option index out of range"
+- ClosePoll by non-creator -> "only the poll creator may close it"
+- Vote on closed poll -> "poll is closed"
+- ClosePoll twice -> "poll is already closed"
+
+Remove the mustPanic helper entirely. Keep all other tests, logic and assertions
+unchanged. Add the urequire import. Output ONLY the complete corrected
+tavernpoll_test.gno file content — no explanations, no markdown fences.
+
+----- CURRENT tavernpoll_test.gno -----
+package tavernpoll
+
+import (
+	"strings"
+	"testing"
+)
+
+func mustPanic(t *testing.T, f func()) {
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("expected panic")
+		}
+	}()
+	f()
+}
+
+func TestCreatePoll(cur realm, t *testing.T) {
+	polls = nil
+
+	creator := address("g1creator000000000000000000000000000")
+	testing.SetOriginCaller(creator)
+
+	msg := CreatePoll(cross(cur), "Best drink?", "Ale,Mead,Wine")
+	if !strings.Contains(msg, "0") {
+		t.Fatalf("expected create message to contain poll id 0, got %q", msg)
+	}
+	if PollCount() != 1 {
+		t.Fatalf("expected poll count 1, got %d", PollCount())
+	}
+	if TitleOf(0) != "Best drink?" {
+		t.Fatalf("expected title %q, got %q", "Best drink?", TitleOf(0))
+	}
+	if OptionsOf(0) != "Ale,Mead,Wine" {
+		t.Fatalf("expected options %q, got %q", "Ale,Mead,Wine", OptionsOf(0))
+	}
+	if IsClosed(0) {
+		t.Fatalf("expected poll 0 to be open")
+	}
+}
+
+func TestCreatePollValidation(cur realm, t *testing.T) {
+	polls = nil
+
+	creator := address("g1creator000000000000000000000000000")
+	testing.SetOriginCaller(creator)
+
+	mustPanic(t, func() {
+		CreatePoll(cross(cur), "", "Ale,Mead")
+	})
+	mustPanic(t, func() {
+		CreatePoll(cross(cur), "Only one option", "Ale")
+	})
+	mustPanic(t, func() {
+		CreatePoll(cross(cur), "Too many options", "A,B,C,D,E,F,G")
+	})
+}
+
+func TestVoteAndChange(cur realm, t *testing.T) {
+	polls = nil
+
+	creator := address("g1creator000000000000000000000000000")
+	voter1 := address("g1voter100000000000000000000000000000")
+	voter2 := address("g1voter200000000000000000000000000000")
+
+	testing.SetOriginCaller(creator)
+	CreatePoll(cross(cur), "Best drink?", "Ale,Mead,Wine")
+
+	testing.SetOriginCaller(voter1)
+	Vote(cross(cur), 0, 0)
+
+	if TallyOf(0, 0) != 1 {
+		t.Fatalf("expected tally for option 0 to be 1, got %d", TallyOf(0, 0))
+	}
+	if VoteOf(0, voter1) != 0 {
+		t.Fatalf("expected voter1 vote to be 0, got %d", VoteOf(0, voter1))
+	}
+
+	Vote(cross(cur), 0, 1)
+
+	if TallyOf(0, 0) != 0 {
+		t.Fatalf("expected tally for option 0 to be 0, got %d", TallyOf(0, 0))
+	}
+	if TallyOf(0, 1) != 1 {
+		t.Fatalf("expected tally for option 1 to be 1, got %d", TallyOf(0, 1))
+	}
+	if VoteOf(0, voter1) != 1 {
+		t.Fatalf("expected voter1 vote to be 1, got %d", VoteOf(0, voter1))
+	}
+
+	Vote(cross(cur), 0, 1)
+
+	if TallyOf(0, 0) != 0 {
+		t.Fatalf("expected tally for option 0 to remain 0, got %d", TallyOf(0, 0))
+	}
+	if TallyOf(0, 1) != 1 {
+		t.Fatalf("expected tally for option 1 to remain 1, got %d", TallyOf(0, 1))
+	}
+
+	testing.SetOriginCaller(voter2)
+	Vote(cross(cur), 0, 1)
+
+	if TallyOf(0, 1) != 2 {
+		t.Fatalf("expected tally for option 1 to be 2, got %d", TallyOf(0, 1))
+	}
+	if VoteOf(0, voter2) != 1 {
+		t.Fatalf("expected voter2 vote to be 1, got %d", VoteOf(0, voter2))
+	}
+}
+
+func TestVoteInvalid(cur realm, t *testing.T) {
+	polls = nil
+
+	creator := address("g1creator000000000000000000000000000")
+	voter1 := address("g1voter100000000000000000000000000000")
+
+	testing.SetOriginCaller(voter1)
+	mustPanic(t, func() {
+		Vote(cross(cur), 99, 0)
+	})
+
+	testing.SetOriginCaller(creator)
+	CreatePoll(cross(cur), "Best drink?", "Ale,Mead,Wine")
+
+	testing.SetOriginCaller(voter1)
+	mustPanic(t, func() {
+		Vote(cross(cur), 0, 3)
+	})
+	mustPanic(t, func() {
+		Vote(cross(cur), 0, -1)
+	})
+}
+
+func TestClosePoll(cur realm, t *testing.T) {
+	polls = nil
+
+	creator := address("g1creator000000000000000000000000000")
+	voter1 := address("g1voter100000000000000000000000000000")
+
+	testing.SetOriginCaller(creator)
+	CreatePoll(cross(cur), "Best drink?", "Ale,Mead,Wine")
+
+	testing.SetOriginCaller(voter1)
+	mustPanic(t, func() {
+		ClosePoll(cross(cur), 0)
+	})
+
+	testing.SetOriginCaller(creator)
+	ClosePoll(cross(cur), 0)
+
+	if !IsClosed(0) {
+		t.Fatalf("expected poll 0 to be closed")
+	}
+
+	testing.SetOriginCaller(voter1)
+	mustPanic(t, func() {
+		Vote(cross(cur), 0, 0)
+	})
+
+	testing.SetOriginCaller(creator)
+	mustPanic(t, func() {
+		ClosePoll(cross(cur), 0)
+	})
+}
+
+func TestRender(cur realm, t *testing.T) {
+	polls = nil
+
+	creator := address("g1creator000000000000000000000000000")
+	testing.SetOriginCaller(creator)
+	CreatePoll(cross(cur), "Best drink?", "Ale,Mead,Wine")
+
+	index := Render("")
+	if !strings.Contains(index, "# TavernPoll") {
+		t.Fatalf("expected index render to contain %q, got %q", "# TavernPoll", index)
+	}
+	if !strings.Contains(index, "Best drink?") {
+		t.Fatalf("expected index render to contain poll title, got %q", index)
+	}
+
+	pollPage := Render("poll/0")
+	if !strings.Contains(pollPage, "Best drink?") {
+		t.Fatalf("expected poll render to contain poll title, got %q", pollPage)
+	}
+	if !strings.Contains(pollPage, "votes") {
+		t.Fatalf("expected poll render to contain %q, got %q", "votes", pollPage)
+	}
+
+	missingPoll := Render("poll/99")
+	if !strings.Contains(missingPoll, "Not Found") {
+		t.Fatalf("expected missing poll render to contain %q, got %q", "Not Found", missingPoll)
+	}
+
+	bogus := Render("bogus")
+	if !strings.Contains(bogus, "Not Found") {
+		t.Fatalf("expected bogus render to contain %q, got %q", "Not Found", bogus)
+	}
+}

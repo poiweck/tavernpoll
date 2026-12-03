@@ -1,0 +1,482 @@
+You are an expert in Gno (the Go-like smart contract language for Gno.land).
+The code below was written against the OLD Gno API (package `std`, `std.GetOrigCaller()`,
+`std.Address`, `std.TestSetOrigCaller`). The current toolchain uses the NEW "realms v2" API.
+Port BOTH files to the new API, preserving all behavior and logic exactly.
+
+NEW API rules (verified against the official gnolang/gno examples):
+1. There is NO `std` package anymore. Do not import "std".
+2. `address` is a built-in type. Use `address` instead of `std.Address`.
+   Convert with `address("g1...")` and `string(addr)`.
+3. Every exported state-mutating realm function takes `cur realm` as its FIRST parameter:
+     func CreatePoll(cur realm, title string, optionsCSV string) string
+     func Vote(cur realm, pollID uint64, optionIndex int)
+     func ClosePoll(cur realm, pollID uint64)
+4. Inside such a function, the caller address is: `cur.Previous().Address()`
+   (returns an `address`). Use it instead of `std.GetOrigCaller()`.
+5. Read-only helpers (PollCount, TitleOf, OptionsOf, TallyOf, IsClosed, VoteOf)
+   and `Render(path string) string` do NOT take a realm parameter.
+   VoteOf takes `voter address` instead of `std.Address`.
+6. Tests: test functions that call mutating functions have the signature
+     func TestX(cur realm, t *testing.T)
+   and pass `cross(cur)` as the realm argument, e.g. `CreatePoll(cross(cur), "T", "A,B")`.
+   To set the caller in tests use `testing.SetOriginCaller(addr)` (from the normal
+   "testing" import). Test functions that only call read-only functions keep
+   the signature `func TestX(t *testing.T)`.
+   NOTE: functions like Render are read-only, but CreatePoll/Vote/ClosePoll are not.
+   Any test that creates polls or votes MUST take `cur realm` and use cross(cur).
+7. Keep imports minimal: the main file needs only "strconv" and "strings".
+   The test file needs "strings", "testing" (and no "std").
+
+Output format: output ONLY the two complete files, each preceded by a header line
+exactly like:
+=== tavernpoll.gno ===
+<file content>
+=== tavernpoll_test.gno ===
+<file content>
+No explanations, no markdown fences.
+
+----- CURRENT tavernpoll.gno -----
+package tavernpoll
+
+import (
+	"std"
+	"strconv"
+	"strings"
+)
+
+type Poll struct {
+	ID      uint64
+	Title   string
+	Options []string
+	Tallies []int
+	Creator std.Address
+	Closed  bool
+	Votes   map[std.Address]int
+}
+
+var polls []*Poll
+
+func findPoll(id uint64) *Poll {
+	for _, p := range polls {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+
+func CreatePoll(title string, optionsCSV string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		panic("title must not be empty")
+	}
+
+	raw := strings.Split(optionsCSV, ",")
+	options := make([]string, 0, len(raw))
+	for _, r := range raw {
+		opt := strings.TrimSpace(r)
+		if opt != "" {
+			options = append(options, opt)
+		}
+	}
+	if len(options) < 2 || len(options) > 6 {
+		panic("poll requires 2 to 6 non-empty options")
+	}
+
+	id := uint64(len(polls))
+	p := &Poll{
+		ID:      id,
+		Title:   title,
+		Options: options,
+		Tallies: make([]int, len(options)),
+		Creator: std.GetOrigCaller(),
+		Closed:  false,
+		Votes:   make(map[std.Address]int),
+	}
+	polls = append(polls, p)
+
+	return "Poll created with ID " + strconv.Itoa(int(id))
+}
+
+func Vote(pollID uint64, optionIndex int) {
+	p := findPoll(pollID)
+	if p == nil {
+		panic("poll not found")
+	}
+	if p.Closed {
+		panic("poll is closed")
+	}
+	if optionIndex < 0 || optionIndex >= len(p.Options) {
+		panic("option index out of range")
+	}
+
+	voter := std.GetOrigCaller()
+	old, exists := p.Votes[voter]
+	if exists {
+		if old == optionIndex {
+			return
+		}
+		if old >= 0 && old < len(p.Tallies) {
+			p.Tallies[old]--
+		}
+	}
+
+	p.Tallies[optionIndex]++
+	p.Votes[voter] = optionIndex
+}
+
+func ClosePoll(pollID uint64) {
+	p := findPoll(pollID)
+	if p == nil {
+		panic("poll not found")
+	}
+	if p.Creator != std.GetOrigCaller() {
+		panic("only the poll creator may close it")
+	}
+	if p.Closed {
+		panic("poll is already closed")
+	}
+	p.Closed = true
+}
+
+func PollCount() int {
+	return len(polls)
+}
+
+func TitleOf(pollID uint64) string {
+	p := findPoll(pollID)
+	if p == nil {
+		return ""
+	}
+	return p.Title
+}
+
+func OptionsOf(pollID uint64) string {
+	p := findPoll(pollID)
+	if p == nil {
+		return ""
+	}
+	out := ""
+	for i, opt := range p.Options {
+		if i > 0 {
+			out += ","
+		}
+		out += opt
+	}
+	return out
+}
+
+func TallyOf(pollID uint64, optionIndex int) int {
+	p := findPoll(pollID)
+	if p == nil {
+		return 0
+	}
+	if optionIndex < 0 || optionIndex >= len(p.Tallies) {
+		return 0
+	}
+	return p.Tallies[optionIndex]
+}
+
+func IsClosed(pollID uint64) bool {
+	p := findPoll(pollID)
+	if p == nil {
+		return false
+	}
+	return p.Closed
+}
+
+func VoteOf(pollID uint64, voter std.Address) int {
+	p := findPoll(pollID)
+	if p == nil {
+		return -1
+	}
+	idx, ok := p.Votes[voter]
+	if !ok {
+		return -1
+	}
+	return idx
+}
+
+func Render(path string) string {
+	if path == "" {
+		return renderIndex()
+	}
+	if strings.HasPrefix(path, "poll/") {
+		idStr := path[5:]
+		if strings.HasPrefix(idStr, "-") {
+			return notFound()
+		}
+		idInt, err := strconv.Atoi(idStr)
+		if err != nil || idInt < 0 {
+			return notFound()
+		}
+		p := findPoll(uint64(idInt))
+		if p == nil {
+			return notFound()
+		}
+		return renderPoll(p)
+	}
+	return notFound()
+}
+
+func notFound() string {
+	return "# Not Found\n\nNo such poll.\n"
+}
+
+func renderIndex() string {
+	s := "# TavernPoll\n\n"
+	s += "A simple on-chain polling booth. Create a poll, vote once (and change your vote), and watch the tallies.\n\n"
+	if len(polls) == 0 {
+		s += "No polls yet.\n"
+		return s
+	}
+	for _, p := range polls {
+		total := 0
+		for _, t := range p.Tallies {
+			total += t
+		}
+		status := "Open"
+		if p.Closed {
+			status = "Closed"
+		}
+		s += "- [" + p.Title + "](poll/" + strconv.Itoa(int(p.ID)) + ") — " + strconv.Itoa(total) + " votes, " + status + "\n"
+	}
+	return s
+}
+
+func renderPoll(p *Poll) string {
+	s := "# " + p.Title + "\n\n"
+	if p.Closed {
+		s += "**Status:** Closed\n\n"
+	} else {
+		s += "**Status:** Open\n\n"
+	}
+	s += "**Creator:** `" + string(p.Creator) + "`\n\n"
+
+	total := 0
+	for _, t := range p.Tallies {
+		total += t
+	}
+
+	for i, opt := range p.Options {
+		tally := p.Tallies[i]
+		pct := 0
+		blocks := 0
+		if total > 0 {
+			pct = (tally * 100) / total
+			blocks = (tally * 20) / total
+		}
+		s += "- " + opt + " — " + strconv.Itoa(tally) + " votes (" + strconv.Itoa(pct) + "%) " + repeatBlock(blocks) + "\n"
+	}
+
+	s += "\nTotal votes: " + strconv.Itoa(total) + "\n"
+	return s
+}
+
+func repeatBlock(n int) string {
+	s := ""
+	for i := 0; i < n; i++ {
+		s += "█"
+	}
+	return s
+}
+
+----- CURRENT tavernpoll_test.gno -----
+package tavernpoll
+
+import (
+	"std"
+	"strings"
+	"testing"
+)
+
+func mustPanic(t *testing.T, f func()) {
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("expected panic")
+		}
+	}()
+	f()
+}
+
+func TestCreatePoll(t *testing.T) {
+	polls = nil
+
+	creator := std.Address("g1creator000000000000000000000000000")
+	std.TestSetOrigCaller(creator)
+
+	msg := CreatePoll("Best drink?", "Ale,Mead,Wine")
+	if !strings.Contains(msg, "0") {
+		t.Fatalf("expected create message to contain poll id 0, got %q", msg)
+	}
+	if PollCount() != 1 {
+		t.Fatalf("expected poll count 1, got %d", PollCount())
+	}
+	if TitleOf(0) != "Best drink?" {
+		t.Fatalf("expected title %q, got %q", "Best drink?", TitleOf(0))
+	}
+	if OptionsOf(0) != "Ale,Mead,Wine" {
+		t.Fatalf("expected options %q, got %q", "Ale,Mead,Wine", OptionsOf(0))
+	}
+	if IsClosed(0) {
+		t.Fatalf("expected poll 0 to be open")
+	}
+}
+
+func TestCreatePollValidation(t *testing.T) {
+	polls = nil
+
+	creator := std.Address("g1creator000000000000000000000000000")
+	std.TestSetOrigCaller(creator)
+
+	mustPanic(t, func() {
+		CreatePoll("", "Ale,Mead")
+	})
+	mustPanic(t, func() {
+		CreatePoll("Only one option", "Ale")
+	})
+	mustPanic(t, func() {
+		CreatePoll("Too many options", "A,B,C,D,E,F,G")
+	})
+}
+
+func TestVoteAndChange(t *testing.T) {
+	polls = nil
+
+	creator := std.Address("g1creator000000000000000000000000000")
+	voter1 := std.Address("g1voter100000000000000000000000000000")
+	voter2 := std.Address("g1voter200000000000000000000000000000")
+
+	std.TestSetOrigCaller(creator)
+	CreatePoll("Best drink?", "Ale,Mead,Wine")
+
+	std.TestSetOrigCaller(voter1)
+	Vote(0, 0)
+
+	if TallyOf(0, 0) != 1 {
+		t.Fatalf("expected tally for option 0 to be 1, got %d", TallyOf(0, 0))
+	}
+	if VoteOf(0, voter1) != 0 {
+		t.Fatalf("expected voter1 vote to be 0, got %d", VoteOf(0, voter1))
+	}
+
+	Vote(0, 1)
+
+	if TallyOf(0, 0) != 0 {
+		t.Fatalf("expected tally for option 0 to be 0, got %d", TallyOf(0, 0))
+	}
+	if TallyOf(0, 1) != 1 {
+		t.Fatalf("expected tally for option 1 to be 1, got %d", TallyOf(0, 1))
+	}
+	if VoteOf(0, voter1) != 1 {
+		t.Fatalf("expected voter1 vote to be 1, got %d", VoteOf(0, voter1))
+	}
+
+	Vote(0, 1)
+
+	if TallyOf(0, 0) != 0 {
+		t.Fatalf("expected tally for option 0 to remain 0, got %d", TallyOf(0, 0))
+	}
+	if TallyOf(0, 1) != 1 {
+		t.Fatalf("expected tally for option 1 to remain 1, got %d", TallyOf(0, 1))
+	}
+
+	std.TestSetOrigCaller(voter2)
+	Vote(0, 1)
+
+	if TallyOf(0, 1) != 2 {
+		t.Fatalf("expected tally for option 1 to be 2, got %d", TallyOf(0, 1))
+	}
+	if VoteOf(0, voter2) != 1 {
+		t.Fatalf("expected voter2 vote to be 1, got %d", VoteOf(0, voter2))
+	}
+}
+
+func TestVoteInvalid(t *testing.T) {
+	polls = nil
+
+	creator := std.Address("g1creator000000000000000000000000000")
+	voter1 := std.Address("g1voter100000000000000000000000000000")
+
+	std.TestSetOrigCaller(voter1)
+	mustPanic(t, func() {
+		Vote(99, 0)
+	})
+
+	std.TestSetOrigCaller(creator)
+	CreatePoll("Best drink?", "Ale,Mead,Wine")
+
+	std.TestSetOrigCaller(voter1)
+	mustPanic(t, func() {
+		Vote(0, 3)
+	})
+	mustPanic(t, func() {
+		Vote(0, -1)
+	})
+}
+
+func TestClosePoll(t *testing.T) {
+	polls = nil
+
+	creator := std.Address("g1creator000000000000000000000000000")
+	voter1 := std.Address("g1voter100000000000000000000000000000")
+
+	std.TestSetOrigCaller(creator)
+	CreatePoll("Best drink?", "Ale,Mead,Wine")
+
+	std.TestSetOrigCaller(voter1)
+	mustPanic(t, func() {
+		ClosePoll(0)
+	})
+
+	std.TestSetOrigCaller(creator)
+	ClosePoll(0)
+
+	if !IsClosed(0) {
+		t.Fatalf("expected poll 0 to be closed")
+	}
+
+	std.TestSetOrigCaller(voter1)
+	mustPanic(t, func() {
+		Vote(0, 0)
+	})
+
+	std.TestSetOrigCaller(creator)
+	mustPanic(t, func() {
+		ClosePoll(0)
+	})
+}
+
+func TestRender(t *testing.T) {
+	polls = nil
+
+	creator := std.Address("g1creator000000000000000000000000000")
+	std.TestSetOrigCaller(creator)
+	CreatePoll("Best drink?", "Ale,Mead,Wine")
+
+	index := Render("")
+	if !strings.Contains(index, "# TavernPoll") {
+		t.Fatalf("expected index render to contain %q, got %q", "# TavernPoll", index)
+	}
+	if !strings.Contains(index, "Best drink?") {
+		t.Fatalf("expected index render to contain poll title, got %q", index)
+	}
+
+	pollPage := Render("poll/0")
+	if !strings.Contains(pollPage, "Best drink?") {
+		t.Fatalf("expected poll render to contain poll title, got %q", pollPage)
+	}
+	if !strings.Contains(pollPage, "votes") {
+		t.Fatalf("expected poll render to contain %q, got %q", "votes", pollPage)
+	}
+
+	missingPoll := Render("poll/99")
+	if !strings.Contains(missingPoll, "Not Found") {
+		t.Fatalf("expected missing poll render to contain %q, got %q", "Not Found", missingPoll)
+	}
+
+	bogus := Render("bogus")
+	if !strings.Contains(bogus, "Not Found") {
+		t.Fatalf("expected bogus render to contain %q, got %q", "Not Found", bogus)
+	}
+}
